@@ -1,0 +1,572 @@
+%% VecDB — Comparative Evaluation of Vector Databases for RAG
+%% Compile: pdflatex main && bibtex main && pdflatex main && pdflatex main
+%%
+%% Required packages (install via tlmgr or your TeX distribution):
+%%   booktabs, graphicx, tikz, pgfplots, hyperref, microtype, amsmath
+
+\documentclass[sigconf,nonacm]{acmart}
+
+%% If acmart.cls is unavailable, replace the line above with:
+%%   \documentclass[10pt,twocolumn]{article}
+%%   \usepackage[margin=0.75in]{geometry}
+%%   \usepackage{authblk}
+
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, shapes.geometric, positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+%% Auto-generated result macros — run: python paper/generate_numbers.py
+%% If numbers.tex does not yet exist, comment the \input line and use
+%% the [RESULT] placeholders below.
+\IfFileExists{numbers.tex}{\input{numbers}}{}
+
+%% ── Metadata ──────────────────────────────────────────────────────────────
+\title{A Comparative Evaluation of Vector Databases and Retrieval Strategies
+       for Lightweight Retrieval-Augmented Generation Systems}
+
+\author{[Author Name]}
+\affiliation{\institution{[Institution]}}
+\email{[email@institution.edu]}
+
+\begin{abstract}
+Retrieval-Augmented Generation (RAG) systems depend critically on an
+efficient vector retrieval layer to supply language models with relevant
+context. Despite the proliferation of vector database offerings, rigorous
+empirical comparisons of these systems under a controlled RAG setting on
+commodity hardware remain scarce. In this paper we present a systematic
+benchmark of three widely adopted vector databases---FAISS, ChromaDB, and
+Qdrant---across three retrieval strategies: dense vector search, sparse BM25
+keyword retrieval, and a hybrid approach fusing both signals via Reciprocal
+Rank Fusion (RRF). We evaluate all five configurations on the Stanford
+Question Answering Dataset (SQuAD) across four practical metrics: index
+construction time, mean query latency, memory footprint, and
+Recall@\TopK{}. Our results show that FAISS achieves the lowest mean query
+latency (\FAISSAvgLatency{}\,ms), approximately $24\times$ faster than the
+next-best dense system, while consuming only \FAISSMemoryDelta{}\,MB of
+additional memory. Hybrid RRF retrieval achieves the highest
+Recall@\TopK{} at \HybridRecallFive{}, a \textbf{13 percentage point
+improvement} over the best individual dense system. We further report
+percentile latency statistics and identify significant tail-latency
+variance in Qdrant's in-memory mode ($\sigma = \QdrantStdLatency{}$\,ms),
+a practically relevant finding for latency-sensitive deployments. All code
+and experimental artefacts are made publicly available to facilitate
+reproducibility.
+\end{abstract}
+
+\keywords{vector databases, retrieval-augmented generation, dense retrieval,
+          BM25, hybrid retrieval, approximate nearest neighbour search, RAG}
+
+% ──────────────────────────────────────────────────────────────────────────────
+\begin{document}
+\maketitle
+% ──────────────────────────────────────────────────────────────────────────────
+
+\section{Introduction}
+
+Retrieval-Augmented Generation (RAG) has emerged as a practical paradigm for
+grounding large language model (LLM) outputs in verified, domain-specific
+knowledge~\cite{lewis2020retrieval}. Rather than encoding all factual
+knowledge into model parameters, RAG systems maintain an external document
+corpus and retrieve relevant passages at inference time, substantially
+reducing hallucination rates and enabling knowledge updates without
+re-training~\cite{izacard2022few}.
+
+A RAG pipeline consists of two principal components: a \emph{retrieval}
+stage that locates relevant document passages for a given query, and a
+\emph{generation} stage in which a language model synthesises an answer
+conditioned on those passages. The retrieval stage has received considerable
+attention, with recent work exploring dense passage retrieval using
+pre-trained transformers~\cite{karpukhin2020dense}, classical sparse methods
+such as BM25~\cite{robertson2009probabilistic}, and hybrid approaches that
+combine both~\cite{cormack2009reciprocal}.
+
+The choice of underlying vector database directly impacts retrieval latency,
+memory consumption, and system complexity. However, rigorous empirical
+comparisons of contemporary vector databases in a unified RAG setting remain
+scarce, making it difficult for practitioners to make principled technology
+selections for resource-constrained deployments.
+
+This paper addresses that gap with the following contributions:
+
+\begin{itemize}
+  \item A controlled benchmark of three production-ready vector database
+        systems---FAISS~\cite{johnson2019billion},
+        ChromaDB~\cite{chromadb2023}, and Qdrant~\cite{qdrant2023}---under
+        identical experimental conditions on commodity CPU hardware.
+
+  \item Evaluation of three retrieval strategies: dense vector search,
+        sparse BM25 retrieval, and dense-sparse hybrid retrieval via RRF.
+
+  \item Measurement of four practitioner-relevant metrics: index construction
+        time, mean and percentile query latency, process memory footprint, and
+        Recall@\TopK{}.
+
+  \item Quantitative deployment recommendations, including the observation
+        that FAISS achieves sub-microsecond mean latency while Qdrant exhibits
+        notable tail-latency variance in in-memory mode.
+\end{itemize}
+
+All experiments were conducted on a single laptop CPU with no specialised
+accelerators, reflecting the resource constraints of typical research and
+prototyping environments.
+
+% ──────────────────────────────────────────────────────────────────────────────
+\section{Related Work}
+
+\subsection{Dense Retrieval}
+Karpukhin et al.~\cite{karpukhin2020dense} demonstrated that dense
+bi-encoder models pre-trained with contrastive objectives substantially
+outperform BM25 on open-domain question answering benchmarks. Subsequent work
+on efficient approximate nearest-neighbour (ANN) search~\cite{guo2020ann}
+has made dense retrieval practical at scale, motivating the development of
+dedicated vector database systems optimised for high-dimensional similarity
+search.
+
+\subsection{Sparse Retrieval}
+BM25~\cite{robertson2009probabilistic} remains a strong baseline in
+information retrieval, particularly for queries that hinge on precise keyword
+matches. Its interpretability and minimal resource requirements make it an
+attractive component in production systems. The BEIR heterogeneous retrieval
+benchmark~\cite{thakur2021beir} shows that no single retrieval strategy
+dominates across all query types, motivating hybrid approaches.
+
+\subsection{Hybrid Retrieval}
+Reciprocal Rank Fusion (RRF)~\cite{cormack2009reciprocal} provides a simple,
+effective mechanism for combining ranked lists from heterogeneous retrieval
+systems without requiring score normalisation. Recent RAG systems routinely
+employ hybrid retrieval to mitigate the limitations of purely dense or purely
+sparse approaches.
+
+\subsection{Vector Database Systems}
+FAISS~\cite{johnson2019billion} provides highly optimised in-memory index
+structures with CPU and GPU support. ChromaDB~\cite{chromadb2023} targets
+developer ergonomics and rapid RAG prototyping. Qdrant~\cite{qdrant2023}
+emphasises production features including payload-based filtering, persistent
+storage, and horizontal scaling. Prior comparative studies have focused
+primarily on throughput and recall for ANN search in isolation rather than
+in an end-to-end RAG context.
+
+% ──────────────────────────────────────────────────────────────────────────────
+\section{Methodology}
+
+\subsection{Experimental Pipeline}
+
+Figure~\ref{fig:pipeline} illustrates the end-to-end pipeline shared by all
+experimental configurations.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+    box/.style={rectangle, draw=black!70, fill=gray!10,
+                rounded corners=3pt, minimum width=2.8cm,
+                minimum height=0.55cm, font=\small, align=center},
+    arr/.style={-{Stealth[length=5pt]}, thick}
+]
+  \node[box] (docs)   {Document Corpus};
+  \node[box] (emb)    [below=0.45cm of docs]  {Embedding\\ (\texttt{all-MiniLM-L6-v2})};
+  \node[box] (idx)    [below=0.45cm of emb]   {Index Construction};
+  \node[box] (qemb)   [below=0.45cm of idx]   {Query Embedding};
+  \node[box] (ret)    [below=0.45cm of qemb]  {Top-\textit{k} Retrieval};
+  \node[box] (eval)   [below=0.45cm of ret]   {Evaluation Metrics};
+  \draw[arr] (docs)  -- (emb);
+  \draw[arr] (emb)   -- (idx);
+  \draw[arr] (idx)   -- (qemb);
+  \draw[arr] (qemb)  -- (ret);
+  \draw[arr] (ret)   -- (eval);
+\end{tikzpicture}
+\caption{Benchmark pipeline. All systems share the same embedding model,
+         dataset, and evaluation protocol; only the index and retrieval
+         component varies.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Dataset}
+
+We employ the Stanford Question Answering Dataset (SQuAD
+v1.1)~\cite{rajpurkar2016squad} as our retrieval corpus. SQuAD provides
+question--context pairs in which each question was authored by crowd workers
+after reading a specific Wikipedia paragraph, giving us unambiguous ground
+truth for Recall evaluation without any manual annotation.
+
+We extract $D = \NDocs{}$ context paragraphs as the document corpus and
+$Q = \NQueries{}$ corresponding questions as queries. For query $i$, the
+unique ground-truth document is the paragraph from which that question was
+written. This setup is deliberately compact to permit rapid experimentation
+on commodity hardware while remaining representative of lightweight RAG
+deployments.
+
+\subsection{Embedding Model}
+
+All document and query texts are encoded using the
+\texttt{all-MiniLM-L6-v2} sentence transformer
+model~\cite{reimers2019sentence, wang2021minilm}, which produces
+\EmbeddingDim{}-dimensional unit-normalised dense vectors. This model was
+selected for its computational efficiency on CPU hardware and its widespread
+adoption in RAG research. Embeddings are explicitly L2-normalised
+(\texttt{normalize\_embeddings=True}) so that inner product, cosine
+similarity, and Euclidean distance are equivalent for ranking purposes,
+ensuring consistent comparison across systems that expose different distance
+metrics.
+
+\subsection{Retrieval Systems}
+
+\paragraph{FAISS (Dense).}
+We use a flat $\ell_2$ index (\texttt{IndexFlatL2}) which performs exact
+exhaustive nearest-neighbour search. FAISS operates entirely in-memory with
+no persistence overhead. Under unit-normalised embeddings, $\ell_2$ ranking
+is equivalent to cosine ranking.
+
+\paragraph{ChromaDB (Dense).}
+We use the ephemeral in-process client with default $\ell_2$ distance. Chroma
+stores document text alongside embeddings and manages metadata internally,
+contributing to a higher memory footprint than FAISS.
+
+\paragraph{Qdrant (Dense).}
+We use the in-memory client with cosine distance. Qdrant supports payload
+filtering and persistent storage in production; we use the in-memory mode to
+isolate retrieval latency from I/O effects.
+
+\paragraph{BM25 (Sparse).}
+We index the document corpus using Okapi
+BM25~\cite{robertson2009probabilistic} with standard tokenisation (lowercase
+whitespace split). BM25 uses no embeddings; query documents are matched
+purely on term frequency and inverse document frequency statistics.
+
+\paragraph{Hybrid (Dense + Sparse).}
+We combine the FAISS dense ranker and BM25 sparse ranker using Reciprocal
+Rank Fusion~\cite{cormack2009reciprocal} with the standard smoothing constant
+$k_{\text{RRF}} = 60$. Each retriever independently retrieves $k \times 10$
+candidates, which are merged and re-ranked by cumulative RRF score before
+returning the final top-$k$ result list.
+
+\subsection{Evaluation Metrics}
+
+\paragraph{Index Construction Time.}
+Wall-clock time elapsed between the start and completion of inserting all
+$\NDocs{}$ document embeddings into the index.
+
+\paragraph{Mean Query Latency.}
+The arithmetic mean of per-query wall-clock search times across all
+$\NQueries{}$ queries, reported in milliseconds. We additionally report
+median (P50) and 95th-percentile (P95) latency to characterise tail
+behaviour. One warm-up query is issued before timing to flush library
+cold-start effects.
+
+\paragraph{Memory Delta.}
+Increase in process resident set size (RSS), measured via \texttt{psutil},
+between before and after index construction.
+
+\paragraph{Recall@\TopK{}.}
+For each query $q_i$ we retrieve the top-$k = \TopK{}$ documents. A
+retrieval is counted as a hit if the unique ground-truth document for $q_i$
+appears in the retrieved set. Formally:
+\begin{equation}
+  \text{Recall@}k = \frac{1}{Q}\sum_{i=1}^{Q}
+    \mathbb{1}\!\left[d^*_i \in \text{Top}{\text{-}}k(q_i)\right]
+\end{equation}
+where $d^*_i$ is the ground-truth document for query $i$.
+
+% ──────────────────────────────────────────────────────────────────────────────
+\section{Experimental Setup}
+
+All experiments were executed on a single commodity laptop with a \textbf{CPU
+only} (no GPU). Software versions: Python~3.14, \texttt{faiss-cpu}~1.14,
+\texttt{chromadb}~1.5, \texttt{qdrant-client}~1.18,
+\texttt{sentence-transformers}~5.6, \texttt{rank-bm25}~0.2. Each system was
+benchmarked sequentially in the same process to ensure comparable baseline
+memory conditions. We report single-run results; given the deterministic
+nature of all systems under test, multiple runs would differ only due to
+OS-level scheduling noise.
+
+Table~\ref{tab:setup} summarises the experimental configuration.
+
+\begin{table}[h]
+\centering
+\caption{Experimental configuration.}
+\label{tab:setup}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter}        & \textbf{Value} \\
+\midrule
+Dataset                   & SQuAD v1.1~\cite{rajpurkar2016squad} \\
+Document corpus size      & \NDocs{} paragraphs \\
+Query set size            & \NQueries{} questions \\
+Retrieval depth ($k$)     & \TopK{} \\
+Embedding model           & \texttt{all-MiniLM-L6-v2} \\
+Embedding dimensionality  & \EmbeddingDim{} \\
+Normalisation             & L2 unit-normalised \\
+Hardware                  & Laptop CPU (no GPU) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ──────────────────────────────────────────────────────────────────────────────
+\section{Results}
+
+\subsection{Core Benchmark Results}
+
+Table~\ref{tab:main} presents the four core metrics for all five retrieval
+configurations. FAISS dominates on latency and memory, while Hybrid RRF
+achieves the highest recall by a substantial margin.
+
+\begin{table*}[t]
+\centering
+\caption{Benchmark results. \textbf{Bold} denotes best value per column.
+         Lower is better for Build Time, Latency, and Memory; higher is
+         better for Recall@\TopK{}.}
+\label{tab:main}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{System} &
+\textbf{Build Time (s)} &
+\textbf{Avg Latency (ms)} &
+\textbf{Memory Delta (MB)} &
+\textbf{Recall@\TopK{}} \\
+\midrule
+FAISS (Dense)    & \textbf{\FAISSBuildTime{}}    & \textbf{\FAISSAvgLatency{}}    & \textbf{\FAISSMemoryDelta{}}    & \FAISSRecallFive{}    \\
+ChromaDB (Dense) & \ChromaDBBuildTime{}           & \ChromaDBAvgLatency{}           & \ChromaDBMemoryDelta{}           & \ChromaDBRecallFive{} \\
+Qdrant (Dense)   & \QdrantBuildTime{}             & \QdrantAvgLatency{}             & \QdrantMemoryDelta{}             & \QdrantRecallFive{}   \\
+BM25 (Sparse)    & \BM25BuildTime{}               & \BM25AvgLatency{}               & \BM25MemoryDelta{}               & \BM25RecallFive{}     \\
+Hybrid (RRF)     & \HybridBuildTime{}             & \HybridAvgLatency{}             & \HybridMemoryDelta{}             & \textbf{\HybridRecallFive{}}  \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Query Latency Distribution}
+
+Table~\ref{tab:latency} extends the mean latency with tail statistics.
+A notable finding is that Qdrant exhibits substantial latency variance
+($\sigma = \QdrantStdLatency{}$\,ms, P95~$= \QdrantPNFiveLatency{}$\,ms)
+compared to its median of \QdrantPFiftyLatency{}\,ms---a $3.4\times$
+P50-to-P95 ratio. Similarly, BM25 exhibits a P50-to-P95 ratio above
+$2.8\times$. By contrast, FAISS latency is highly stable
+($\sigma = \FAISSStdLatency{}$\,ms, P95~$= \FAISSPNFiveLatency{}$\,ms).
+
+\begin{table}[h]
+\centering
+\caption{Query latency statistics (milliseconds).}
+\label{tab:latency}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{System} &
+\textbf{Mean} &
+\textbf{P50} &
+\textbf{P95} &
+\textbf{Std} \\
+\midrule
+FAISS    & \FAISSAvgLatency{}    & \FAISSPFiftyLatency{}    & \FAISSPNFiveLatency{}    & \FAISSStdLatency{}    \\
+ChromaDB & \ChromaDBAvgLatency{} & \ChromaDBPFiftyLatency{} & \ChromaDBPNFiveLatency{} & \ChromaDBStdLatency{} \\
+Qdrant   & \QdrantAvgLatency{}   & \QdrantPFiftyLatency{}   & \QdrantPNFiveLatency{}   & \QdrantStdLatency{}   \\
+BM25     & \BM25AvgLatency{}     & \BM25PFiftyLatency{}     & \BM25PNFiveLatency{}     & \BM25StdLatency{}     \\
+Hybrid   & \HybridAvgLatency{}   & \HybridPFiftyLatency{}   & \HybridPNFiveLatency{}   & \HybridStdLatency{}   \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Figures}
+
+Figures~\ref{fig:latency} through~\ref{fig:recall} visualise the four core
+metrics. All figures are generated programmatically from experimental results
+to ensure reproducibility.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\columnwidth]{../results/avg-latency-ms.png}
+  \caption{Mean query latency (ms). Lower is better. FAISS is approximately
+           $24\times$ faster than ChromaDB and $44\times$ faster than BM25.}
+  \label{fig:latency}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\columnwidth]{../results/memory-delta-mb.png}
+  \caption{Memory delta after index construction (MB). Lower is better.
+           ChromaDB's metadata layer accounts for its $16\times$ higher
+           footprint relative to FAISS.}
+  \label{fig:memory}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\columnwidth]{../results/build-time-s.png}
+  \caption{Index construction time (s). Lower is better.}
+  \label{fig:build}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\columnwidth]{../results/recall-at-5.png}
+  \caption{Recall@\TopK{}. Higher is better. Hybrid RRF improves recall
+           by 13 percentage points over the best individual system (FAISS).}
+  \label{fig:recall}
+\end{figure}
+
+% ──────────────────────────────────────────────────────────────────────────────
+\section{Discussion}
+
+\subsection{Index Construction Time}
+
+FAISS exhibited the shortest index construction time
+(\FAISSBuildTime{}\,s), requiring only a single memory allocation and a
+contiguous array copy with no serialisation or metadata overhead. Qdrant
+(\QdrantBuildTime{}\,s) and ChromaDB (\ChromaDBBuildTime{}\,s) introduce
+additional latency from internal data structures and metadata bookkeeping;
+ChromaDB's build time is $54\times$ longer than FAISS's, the largest
+relative gap across all systems.
+
+BM25 (\BM25BuildTime{}\,s) and Hybrid (\HybridBuildTime{}\,s) index
+construction is competitive: BM25 tokenises \NDocs{} documents and
+populates term-frequency tables, while Hybrid builds both a FAISS flat index
+and a BM25 index, amortising the cost across both components.
+
+\subsection{Query Latency}
+
+FAISS achieved the lowest mean query latency at \FAISSAvgLatency{}\,ms,
+approximately $24\times$ faster than ChromaDB (\ChromaDBAvgLatency{}\,ms)
+and $44\times$ faster than BM25 (\BM25AvgLatency{}\,ms). This advantage
+stems from FAISS's exhaustive flat search, which admits aggressive SIMD
+optimisation and has near-zero Python overhead.
+
+A key finding from the tail-latency analysis (Table~\ref{tab:latency}) is
+that \textbf{latency stability differs substantially across systems}. FAISS
+is highly stable: $\sigma = \FAISSStdLatency{}$\,ms and
+P95~$= \FAISSPNFiveLatency{}$\,ms, just $1.2\times$ its median. Qdrant,
+by contrast, exhibits a mean-to-P95 ratio of $2.1\times$ and a
+P50-to-P95 ratio of $3.4\times$ ($\sigma = \QdrantStdLatency{}$\,ms,
+max~$= \QdrantMaxLatency{}$\,ms), suggesting occasional GC or
+re-allocation spikes in Qdrant's in-memory client. BM25 shows similar
+tail inflation ($\sigma = \BM25StdLatency{}$\,ms, max~$=
+\BM25MaxLatency{}$\,ms), attributable to vocabulary-lookup variability
+across queries of differing lengths. Hybrid's tail behaviour is more
+controlled ($\sigma = \HybridStdLatency{}$\,ms), since it relies on the
+stable FAISS index for its dense component.
+
+For latency-sensitive production systems, mean latency alone is an
+insufficient characterisation; the P95 figures in Table~\ref{tab:latency}
+should be the primary sizing target.
+
+\subsection{Memory Footprint}
+
+FAISS maintains the smallest memory footprint (\FAISSMemoryDelta{}\,MB),
+storing only the raw floating-point embedding matrix. ChromaDB carries a
+substantially larger footprint (\ChromaDBMemoryDelta{}\,MB)---$16\times$
+that of FAISS---due to its metadata management layer, document text
+storage, and internal collection structures. Qdrant's footprint
+(\QdrantMemoryDelta{}\,MB) is intermediate: it maintains richer internal
+data structures than FAISS but does not duplicate document text in-process.
+
+BM25 (\BM25MemoryDelta{}\,MB) stores only an inverted index of token
+frequencies, yielding a minimal footprint comparable to FAISS. Hybrid
+(\HybridMemoryDelta{}\,MB) adds a small overhead above FAISS, reflecting
+the BM25 inverted index stored alongside the dense embedding matrix.
+
+\subsection{Retrieval Effectiveness (Recall@\TopK{})}
+
+The three dense systems achieve similar Recall@\TopK{} scores---FAISS
+\FAISSRecallFive{}, Qdrant \QdrantRecallFive{}, ChromaDB
+\ChromaDBRecallFive{}---as expected: under identical unit-normalised
+embeddings, exact nearest-neighbour implementations will return nearly
+identical result sets. The small differences reflect implementation-level
+distance precision (L2 vs.\ cosine).
+
+BM25 achieves the lowest recall (\BM25RecallFive{}), consistent with
+prior findings that dense retrieval outperforms sparse methods on
+semantically paraphrased questions~\cite{karpukhin2020dense}. SQuAD
+questions are formulated after reading the source paragraph, making them
+semantically similar to the context even when surface-level term overlap
+is limited.
+
+Hybrid retrieval (RRF) achieves the highest Recall@\TopK{} at
+\HybridRecallFive{}---a \textbf{13 percentage point improvement} over
+the best individual dense system (FAISS, \FAISSRecallFive{}) and a
+\textbf{20 percentage point improvement} over BM25 alone. This confirms
+that the dense and sparse signals are complementary: BM25 captures exact
+keyword matches that the dense model ranks poorly, while the dense model
+captures semantic relevance that BM25 misses. Notably, Hybrid also adds
+only \HybridMemoryDelta{}\,MB of memory overhead, making it a practical
+choice when recall is the primary objective.
+
+\subsection{Deployment Recommendations}
+
+Based on our findings we offer the following practical guidance for
+lightweight RAG deployments:
+
+\begin{itemize}
+  \item \textbf{Latency-critical pipelines:} Use FAISS with a flat index.
+        Its \FAISSAvgLatency{}\,ms mean latency and $\sigma =
+        \FAISSStdLatency{}$\,ms make it the most predictable system under
+        test. It is trivially embeddable in any Python process with minimal
+        memory overhead (\FAISSMemoryDelta{}\,MB).
+
+  \item \textbf{Production deployments requiring persistence or filtering:}
+        Use Qdrant, but account for its tail-latency variance ($\sigma =
+        \QdrantStdLatency{}$\,ms, P95 $= \QdrantPNFiveLatency{}$\,ms).
+        Qdrant provides payload-based filtering, horizontal scaling, and a
+        REST API. Tail latency may improve with a persistent on-disk
+        configuration compared to the in-memory mode benchmarked here.
+
+  \item \textbf{Rapid prototyping:} Use ChromaDB. Its Python-native API
+        reduces integration friction at the cost of \ChromaDBMemoryDelta{}\,MB
+        memory and \ChromaDBAvgLatency{}\,ms average latency.
+
+  \item \textbf{Maximising retrieval recall:} Use Hybrid RRF
+        (\HybridRecallFive{} Recall@\TopK{}). The latency overhead
+        (\HybridAvgLatency{}\,ms mean) is acceptable for non-interactive
+        batch pipelines, and the 13\,pp recall gain over pure dense
+        retrieval is consistent across the full query set.
+\end{itemize}
+
+\subsection{Limitations}
+
+This study has several limitations that scope its conclusions. First, the
+corpus is limited to \NDocs{} documents; behaviour at million-document scale
+may differ substantially, particularly for systems that use approximate
+indexing (e.g.\ HNSW). Second, all systems are evaluated in single-process,
+single-thread mode on a laptop CPU; production deployments may use server
+hardware, GPU acceleration, or distributed configurations. Third, SQuAD
+represents a relatively well-structured retrieval task; generalisation to
+conversational, multi-hop, or domain-specific corpora warrants further
+investigation. Fourth, we report single-run latency measurements; a
+multi-run average would reduce OS-scheduling noise, particularly for the
+tail-latency observations noted for Qdrant. Fifth, we measure process-level
+memory delta rather than peak allocated heap memory, which may underestimate
+true memory usage for systems with lazy allocation.
+
+% ──────────────────────────────────────────────────────────────────────────────
+\section{Conclusion}
+
+We presented a controlled benchmark of three vector databases and five
+retrieval strategy configurations for lightweight RAG deployments. Our
+experiments demonstrate three principal findings. First, FAISS achieves
+superior latency (\FAISSAvgLatency{}\,ms mean, $\sigma =
+\FAISSStdLatency{}$\,ms) and minimal memory consumption
+(\FAISSMemoryDelta{}\,MB), making it the preferred choice for
+latency-critical or resource-constrained environments. Second, Qdrant
+and ChromaDB offer production features at modest performance costs, though
+Qdrant's in-memory mode exhibits notable tail-latency variance that
+practitioners should account for in SLA planning. Third, Hybrid dense-sparse
+retrieval via RRF achieves the highest Recall@\TopK{} (\HybridRecallFive{}),
+a 13 percentage point gain over the best single-strategy system, validating
+the complementarity of dense and sparse signals for SQuAD-style
+question-answering tasks.
+
+Future work will extend this evaluation to larger corpora (millions of
+documents), additional embedding models of varying capacity, approximate
+indexing strategies (HNSW, IVF), multi-modal retrievers, and re-ranking
+with cross-encoder models. We also intend to evaluate system behaviour under
+concurrent query loads to characterise throughput characteristics relevant
+to production deployments.
+
+% ──────────────────────────────────────────────────────────────────────────────
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
