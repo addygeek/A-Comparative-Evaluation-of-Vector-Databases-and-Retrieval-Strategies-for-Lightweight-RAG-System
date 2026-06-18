@@ -1,0 +1,6 @@
+,Index Build Time (s),Avg Query Latency (ms),Memory Delta (MB),Recall@5
+FAISS,0.0025,0.0116,1.47,0.67
+ChromaDB,0.1351,0.2812,23.48,0.65
+Qdrant,0.0626,0.3905,4.88,0.66
+BM25,0.0129,0.5152,1.84,0.6
+Hybrid,0.0115,0.3833,2.78,0.8
