@@ -1,4 +1,4 @@
-# A Preliminary Comparative Evaluation of Vector Databases for RAG Systems
+# A Comparative Evaluation of Vector Databases and Retrieval Strategies for Lightweight RAG Systems
 
 Benchmark code for the paper submitted to **VecDB@VLDB 2026**.
 
